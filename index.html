@@ -1,0 +1,487 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>領収書情報抽出アプリ</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600;700&display=swap" rel="stylesheet">
+    <style>
+        body { font-family: 'Inter', sans-serif; background-color: #f7f9fb; }
+        .card { box-shadow: 0 10px 15px -3px rgba(0, 0, 0, 0.1), 0 4px 6px -2px rgba(0, 0, 0, 0.05); }
+        .loader { border-top-color: #3498db; -webkit-animation: spinner 1.5s linear infinite; animation: spinner 1.5s linear infinite; }
+        @-webkit-keyframes spinner { 0% { -webkit-transform: rotate(0deg); } 100% { -webkit-transform: rotate(360deg); } }
+        @keyframes spinner { 0% { transform: rotate(0deg); } 100% { transform: rotate(360deg); } }
+    </style>
+    <!-- PDF処理のためのpdf.jsライブラリを追加 -->
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/2.16.105/pdf.min.js"></script>
+    <script>
+        // PDF Workerのパスを設定
+        if (typeof pdfjsLib !== 'undefined') {
+            pdfjsLib.GlobalWorkerOptions.workerSrc = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/2.16.105/pdf.worker.min.js';
+        }
+    </script>
+</head>
+<body class="p-4 md:p-8 min-h-screen flex items-start justify-center">
+
+    <div id="app" class="w-full max-w-4xl">
+        <header class="text-center mb-8">
+            <h1 class="text-3xl font-bold text-gray-800">📄 領収書データ抽出ツール</h1>
+            <p class="text-gray-600 mt-2">領収書画像（PNG/JPEG/PDF）から情報を抽出し、指定フォーマットでCSVを生成します。</p>
+            <p class="text-sm text-blue-600 mt-2 font-semibold">PDFファイルも処理できるようになりましたが、複雑なPDFでは抽出精度が低下する場合があります。</p>
+        </header>
+
+        <div class="bg-white card p-6 rounded-xl space-y-6">
+
+            <!-- File Upload Area -->
+            <div>
+                <label class="block text-sm font-medium text-gray-700 mb-2" for="receipt-files">
+                    領収書ファイルを選択 (複数選択可)
+                </label>
+                <input type="file" id="receipt-files" accept="image/*,application/pdf" multiple
+                       class="block w-full text-sm text-gray-900 border border-gray-300 rounded-lg cursor-pointer bg-gray-50 p-2.5 file:mr-4 file:py-2 file:px-4 file:rounded-lg file:border-0 file:text-sm file:font-semibold file:bg-blue-50 file:text-blue-700 hover:file:bg-blue-100">
+            </div>
+
+            <!-- Action Button -->
+            <button id="process-button"
+                    class="w-full flex justify-center items-center py-3 px-4 border border-transparent rounded-xl shadow-sm text-lg font-medium text-white bg-green-600 hover:bg-green-700 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-green-500 transition duration-150 ease-in-out disabled:bg-gray-400"
+                    disabled>
+                <div id="loader" class="loader ease-linear rounded-full border-4 border-t-4 border-gray-200 h-6 w-6 mr-3 hidden"></div>
+                <span id="button-text">AIで情報を抽出する</span>
+            </button>
+
+            <!-- Status/Error Message Box -->
+            <div id="message-box" class="p-3 mt-4 text-sm rounded-lg text-center hidden"></div>
+
+            <!-- Results Table Header -->
+            <h2 id="results-heading" class="text-xl font-semibold text-gray-800 pt-4 hidden">抽出結果プレビュー</h2>
+        </div>
+
+        <!-- Results Table -->
+        <!-- ★修正点: max-h-96とoverflow-y-autoを追加し、テーブル部分のみをスクロール可能にしてアプリのコントロール部分を画面上部に保持しやすくしました。 -->
+        <div id="table-container" class="mt-6 overflow-x-auto overflow-y-auto max-h-96 bg-white card rounded-xl p-4 hidden">
+            <table class="min-w-full divide-y divide-gray-200">
+                <thead class="bg-gray-50">
+                    <tr>
+                        <th class="px-3 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider w-1/5">A列: 日付</th>
+                        <th class="px-3 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider w-1/5">B列: (空)</th>
+                        <th class="px-3 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider w-1/5">C列: 金額</th>
+                        <th class="px-3 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider w-2/5">D列: 店名と内容</th>
+                    </tr>
+                </thead>
+                <tbody id="results-table-body" class="bg-white divide-y divide-gray-200">
+                    <!-- Data will be inserted here -->
+                </tbody>
+            </table>
+        </div>
+
+        <!-- CSV Download Button -->
+        <div id="download-area" class="mt-4 text-center hidden">
+            <button id="download-csv-button"
+                    class="py-2 px-6 border border-transparent rounded-xl shadow-sm text-base font-medium text-white bg-blue-600 hover:bg-blue-700 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-blue-500 transition duration-150 ease-in-out">
+                CSVダウンロード
+            </button>
+        </div>
+    </div>
+
+    <script type="text/javascript">
+        // ユーザーがAPIキーを入力する必要はありません。Canvas環境が自動的にAPIキーを提供します。
+        const API_KEY = "";
+        const API_URL = "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-preview-09-2025:generateContent?key=" + API_KEY;
+
+        const filesInput = document.getElementById('receipt-files');
+        const processButton = document.getElementById('process-button');
+        const loader = document.getElementById('loader');
+        const buttonText = document.getElementById('button-text');
+        const messageBox = document.getElementById('message-box');
+        const resultsTableBody = document.getElementById('results-table-body');
+        const tableContainer = document.getElementById('table-container');
+        const resultsHeading = document.getElementById('results-heading');
+        const downloadArea = document.getElementById('download-area');
+        const downloadCsvButton = document.getElementById('download-csv-button');
+
+        let extractedReceipts = [];
+
+        // ------------------------------------
+        // I. Utility Functions
+        // ------------------------------------
+
+        /**
+         * メッセージボックスを表示・非表示し、スタイルを設定します。
+         * @param {string} message - 表示するメッセージ。
+         * @param {string} type - 'success', 'error', 'info' のいずれか。
+         */
+        function showMessage(message, type) {
+            messageBox.textContent = message;
+            messageBox.className = 'p-3 mt-4 text-sm rounded-lg text-center';
+            messageBox.style.display = 'block';
+
+            if (type === 'error') {
+                messageBox.classList.add('bg-red-100', 'text-red-700', 'border', 'border-red-400');
+            } else if (type === 'success') {
+                messageBox.classList.add('bg-green-100', 'text-green-700', 'border', 'border-green-400');
+            } else {
+                messageBox.classList.add('bg-blue-100', 'text-blue-700', 'border', 'border-blue-400');
+            }
+        }
+
+        /**
+         * 指定されたファイルをBase64文字列に変換します。
+         * @param {File} file - 処理するファイルオブジェクト。
+         * @returns {Promise<{data: string, mimeType: string}>} - Base64データとMIMEタイプを含むPromise。
+         */
+        function fileToBase64(file) {
+            return new Promise((resolve, reject) => {
+                const reader = new FileReader();
+                reader.onload = () => {
+                    const [mimePart, dataPart] = reader.result.split(',');
+                    resolve({
+                        data: dataPart,
+                        mimeType: file.type
+                    });
+                };
+                reader.onerror = error => reject(error);
+                reader.readAsDataURL(file);
+            });
+        }
+        
+        /**
+         * PDFファイルを読み込み、各ページをBase64のPNG画像データに変換します。
+         * @param {File} file - 処理するPDFファイルオブジェクト。
+         * @returns {Promise<Array<{data: string, mimeType: string}>>} - 各ページから抽出されたBase64データとMIMEタイプの配列。
+         */
+        async function processPdfFile(file) {
+            if (typeof pdfjsLib === 'undefined') {
+                throw new Error("PDF処理ライブラリがロードされていません。");
+            }
+
+            const fileArrayBuffer = await file.arrayBuffer();
+            const pdf = await pdfjsLib.getDocument({ data: fileArrayBuffer }).promise;
+            const imageInfos = [];
+            const scale = 2; // 解像度を上げるためのスケール
+
+            for (let i = 1; i <= pdf.numPages; i++) {
+                const page = await pdf.getPage(i);
+                const viewport = page.getViewport({ scale: scale });
+
+                const canvas = document.createElement('canvas');
+                const context = canvas.getContext('2d');
+                canvas.height = viewport.height;
+                canvas.width = viewport.width;
+
+                await page.render({ canvasContext: context, viewport: viewport }).promise;
+
+                // CanvasからBase64 PNGデータを取得
+                const dataUrl = canvas.toDataURL('image/png');
+                const [mimePart, dataPart] = dataUrl.split(',');
+                
+                imageInfos.push({
+                    data: dataPart,
+                    mimeType: 'image/png'
+                });
+            }
+
+            return imageInfos;
+        }
+
+
+        // ------------------------------------
+        // II. Gemini API Call Logic
+        // ------------------------------------
+
+        /**
+         * Gemini APIに領収書画像とスキーマを渡して情報を抽出します。
+         * @param {string} base64Data - 画像のBase64データ。
+         * @param {string} mimeType - 画像のMIMEタイプ。
+         * @returns {Promise<object | null>} - 抽出された構造化データ。
+         */
+        async function extractReceiptInfo(base64Data, mimeType) {
+            const systemInstruction = "あなたは優秀な経理アシスタントです。提供された領収書の画像から、以下の情報のみを抽出し、指定されたJSON形式で出力してください。1. 日付: 必ず西暦表示で「YYYY/MM/DD」形式に変換してください。2. 金額: 税込合計金額を数値として抽出し、通貨記号（¥など）は含めないでください（例: 1,234）。3. 店名: 領収書に記載されている店名またはサービス名。4. 内容: 何に使われたかの簡単な内容（例: 事務用品、昼食代、交通費）。これらのフィールドを省略したり、余計な情報を追加したりしないでください。";
+
+            const userQuery = "この領収書の画像から、日付、金額、店名、内容を抽出してください。";
+
+            // 必須のJSONスキーマ定義
+            const responseSchema = {
+                type: "ARRAY",
+                items: {
+                    type: "OBJECT",
+                    properties: {
+                        "date": { "type": "STRING", "description": "西暦表示の取引日付。形式はYYYY/MM/DD。" },
+                        "amount": { "type": "STRING", "description": "税込合計金額。通貨記号を含まない数値（例: 1,234）。" },
+                        "storeName": { "type": "STRING", "description": "店名またはサービス名。" },
+                        "description": { "type": "STRING", "description": "購入した商品やサービスの内容の簡単な説明 (例: 飲食代、文具、交通費)。" }
+                    },
+                    required: ["date", "amount", "storeName", "description"],
+                    propertyOrdering: ["date", "amount", "storeName", "description"]
+                }
+            };
+
+            const payload = {
+                contents: [
+                    {
+                        role: "user",
+                        parts: [
+                            { text: userQuery },
+                            {
+                                inlineData: {
+                                    mimeType: mimeType,
+                                    data: base64Data
+                                }
+                            }
+                        ]
+                    }
+                ],
+                systemInstruction: {
+                    parts: [{ text: systemInstruction }]
+                },
+                generationConfig: {
+                    responseMimeType: "application/json",
+                    responseSchema: responseSchema
+                }
+            };
+
+            let lastError = null;
+            // 指数バックオフによるリトライ処理
+            for (let i = 0; i < 3; i++) {
+                try {
+                    const response = await fetch(API_URL, {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify(payload)
+                    });
+
+                    if (!response.ok) {
+                        const errorBody = await response.text();
+                        throw new Error(`API Request failed with status ${response.status}: ${errorBody}`);
+                    }
+
+                    const result = await response.json();
+                    const jsonString = result?.candidates?.[0]?.content?.parts?.[0]?.text;
+
+                    if (jsonString) {
+                        return JSON.parse(jsonString);
+                    } else {
+                        throw new Error("API response was empty or incorrectly structured.");
+                    }
+                } catch (error) {
+                    lastError = error;
+                    console.error(`Attempt ${i + 1} failed:`, error);
+                    if (i < 2) {
+                        const delay = Math.pow(2, i) * 1000 + Math.random() * 1000;
+                        await new Promise(resolve => setTimeout(resolve, delay));
+                    }
+                }
+            }
+            throw lastError; // 全てのリトライが失敗した場合はエラーを投げる
+        }
+
+        // ------------------------------------
+        // III. Main Processing
+        // ------------------------------------
+
+        /**
+         * 選択されたファイルを処理し、APIを呼び出します。
+         */
+        async function processFiles() {
+            const files = filesInput.files;
+            if (files.length === 0) {
+                showMessage('ファイルを一つ以上選択してください。', 'error');
+                return;
+            }
+
+            // UIを更新
+            processButton.disabled = true;
+            loader.classList.remove('hidden');
+            buttonText.textContent = '処理中...';
+            messageBox.style.display = 'none';
+            extractedReceipts = [];
+            resultsTableBody.innerHTML = '';
+            tableContainer.classList.add('hidden');
+            resultsHeading.classList.add('hidden');
+            downloadArea.classList.add('hidden');
+
+            let successfulExtractions = 0;
+            let totalProcessedPages = 0;
+
+            for (let i = 0; i < files.length; i++) {
+                const file = files[i];
+                const fileName = file.name;
+                
+                let imageInfos = [];
+                let isPdf = false;
+
+                if (file.type === 'application/pdf') {
+                    // PDFファイル処理
+                    isPdf = true;
+                    try {
+                        showMessage(`[${i + 1}/${files.length}] ${fileName} (PDF) を画像に変換中です...`, 'info');
+                        // PDFの各ページをPNG Base64データとして抽出
+                        imageInfos = await processPdfFile(file);
+                        showMessage(`[${i + 1}/${files.length}] ${fileName} から ${imageInfos.length} ページ分の画像を抽出しました。AI処理を開始します。`, 'info');
+                    } catch (error) {
+                        console.error(`PDF processing failed for ${fileName}:`, error);
+                        showMessage(`[${i + 1}/${files.length}] ${fileName} のPDF処理中にエラーが発生しました: ${error.message}`, 'error');
+                        continue;
+                    }
+                } else if (file.type.startsWith('image/')) {
+                    // 画像ファイル処理
+                    try {
+                        const base64Info = await fileToBase64(file);
+                        imageInfos.push(base64Info);
+                    } catch (error) {
+                        console.error(`Image file read failed for ${fileName}:`, error);
+                        showMessage(`[${i + 1}/${files.length}] ${fileName} の読み込み中にエラーが発生しました。`, 'error');
+                        continue;
+                    }
+                } else {
+                    // その他のファイル形式はスキップ
+                    showMessage(`[${i + 1}/${files.length}] ${fileName} は対応していないファイル形式のためスキップしました。`, 'error');
+                    continue;
+                }
+                
+                totalProcessedPages += imageInfos.length;
+
+                for (let j = 0; j < imageInfos.length; j++) {
+                    const imageInfo = imageInfos[j];
+                    const pageIndicator = isPdf ? ` (P.${j + 1}/${imageInfos.length})` : '';
+
+                    try {
+                        showMessage(`[${i + 1}/${files.length}] ${fileName}${pageIndicator} のAIによる情報抽出中です...`, 'info');
+                        const results = await extractReceiptInfo(imageInfo.data, imageInfo.mimeType);
+
+                        if (results && results.length > 0) {
+                            extractedReceipts.push(...results);
+                            successfulExtractions++;
+                        } else {
+                            // 結果が空の場合も成功とはカウントしないが、エラーではない
+                            console.log(`No valid receipt data found in ${fileName}${pageIndicator}`);
+                        }
+
+                    } catch (error) {
+                        console.error(`AI extraction failed for ${fileName}${pageIndicator}:`, error);
+                        // 詳細なAPIエラーメッセージをユーザーに表示
+                        showMessage(`[${i + 1}/${files.length}] ${fileName}${pageIndicator} のAI処理中にエラー: ${error.message.substring(0, 100)}...`, 'error');
+                    }
+                }
+            }
+
+            // 最終結果の表示
+            loader.classList.add('hidden');
+            buttonText.textContent = 'AIで情報を抽出する';
+            processButton.disabled = false;
+
+            if (extractedReceipts.length > 0) {
+                showMessage(`処理が完了しました。${totalProcessedPages} ページ中、${successfulExtractions} 件のファイル（またはページ）から ${extractedReceipts.length} 件のデータを抽出しました。`, 'success');
+                displayResults(extractedReceipts);
+                downloadArea.classList.remove('hidden');
+            } else {
+                // ここがユーザーが遭遇したエラーメッセージの発生源
+                let finalMessage = '処理を完了しましたが、有効なデータは抽出されませんでした。';
+                if (totalProcessedPages > 0) {
+                     finalMessage += 'アップロードされたファイルが領収書として認識できない、または抽出できる情報が見つからない可能性があります。';
+                } else {
+                     finalMessage += '（有効な画像ファイルまたはPDFがアップロードされませんでした。）';
+                }
+                showMessage(finalMessage, 'error');
+                tableContainer.classList.add('hidden');
+                resultsHeading.classList.add('hidden');
+            }
+        }
+
+        /**
+         * 抽出結果をHTMLテーブルに表示します。
+         * @param {Array<object>} results - 抽出された領収書データの配列。
+         */
+        function displayResults(results) {
+            resultsTableBody.innerHTML = '';
+            results.forEach(item => {
+                const combined = `${item.storeName}　${item.description}`; // 全角スペースで結合
+                const row = resultsTableBody.insertRow();
+                row.className = 'hover:bg-gray-50';
+
+                // A列: 日付
+                row.insertCell().textContent = item.date || '';
+                // B列: 空
+                row.insertCell().textContent = '';
+                // C列: 金額
+                row.insertCell().textContent = item.amount || '';
+                // D列: 店名と内容
+                row.insertCell().textContent = combined;
+            });
+
+            tableContainer.classList.remove('hidden');
+            resultsHeading.classList.remove('hidden');
+        }
+
+        // ------------------------------------
+        // IV. CSV Generation and Download
+        // ------------------------------------
+
+        /**
+         * CSVファイルを生成し、ダウンロードします。
+         */
+        function downloadCSV() {
+            if (extractedReceipts.length === 0) {
+                showMessage('ダウンロードするデータがありません。', 'error');
+                return;
+            }
+
+            // ヘッダー行
+            const header = ["日付 (A列)", "", "金額 (C列)", "店名と内容 (D列)"];
+
+            // データ行の生成
+            const csvRows = extractedReceipts.map(item => {
+                // D列のデータ: 店の名前 + 全角スペース + 内容
+                const dColumn = `${item.storeName}　${item.description}`;
+
+                // CSVフォーマット: A, B(空), C, D。D列は引用符で囲み、内部のカンマをエスケープ
+                const row = [
+                    `"${item.date || ''}"`,
+                    "", // B列は空
+                    `"${item.amount || ''}"`,
+                    `"${dColumn.replace(/"/g, '""')}"` // D列は引用符で囲み、内部の二重引用符をエスケープ
+                ];
+                return row.join(',');
+            });
+
+            const csvContent = header.join(',') + '\n' + csvRows.join('\n');
+            const bom = new Uint8Array([0xef, 0xbb, 0xbf]); // 日本語対応のためのBOM
+            const blob = new Blob([bom, csvContent], { type: 'text/csv;charset=utf-8;' });
+            const url = URL.createObjectURL(blob);
+
+            const a = document.createElement('a');
+            a.href = url;
+            a.setAttribute('download', 'receipt_data_' + new Date().toISOString().slice(0, 10) + '.csv');
+            document.body.appendChild(a);
+            a.click();
+            document.body.removeChild(a);
+
+            showMessage('CSVファイルをダウンロードしました。', 'success');
+        }
+
+        // ------------------------------------
+        // V. Event Listeners
+        // ------------------------------------
+
+        filesInput.addEventListener('change', () => {
+            processButton.disabled = filesInput.files.length === 0;
+            // ファイルが変更されたら以前の結果をリセット
+            extractedReceipts = [];
+            resultsTableBody.innerHTML = '';
+            tableContainer.classList.add('hidden');
+            resultsHeading.classList.add('hidden');
+            downloadArea.classList.add('hidden');
+            messageBox.style.display = 'none';
+        });
+
+        processButton.addEventListener('click', processFiles);
+        downloadCsvButton.addEventListener('click', downloadCSV);
+
+        // 初期ロード時の状態設定
+        if (filesInput.files.length === 0) {
+            processButton.disabled = true;
+        }
+
+    </script>
+</body>
+</html>
